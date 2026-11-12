@@ -989,7 +989,7 @@ echo "Installing Docker..."
 #    ~/.config/fish/completions/docker-compose.fish
 
 echo "Installing casks..."
-brew install --quiet --cask firefox discord lunar keepingyouawake vlc calibre handbrake-app logitune rectangle claude-code wispr-flow orbstack
+brew install --quiet --cask firefox discord lunar keepingyouawake vlc calibre handbrake-app logitune rectangle claude-code wispr-flow orbstack hammerspoon
 
 echo "Configuring lunar..."
 # TODO configure lunar
@@ -1021,6 +1021,12 @@ if [ $rectangleHasLaunched != 1 ]; then
     read -r
 fi
 echo "Done installing rectangle."
+
+echo "Configuring Hammerspoon..."
+defaults write org.hammerspoon.Hammerspoon SUEnableAutomaticChecks -bool false
+defaults write org.hammerspoon.Hammerspoon SUAutomaticallyUpdate -bool false
+# hammerspoon/init.lua's voice-to-claude hotkey expects Right Option as a Wispr
+# Flow push-to-talk key. Add it in Wispr's shortcut settings; Wispr has no CLI.
 
 echo "Installing moonlander config software..."
 brew install --quiet keymapp libusb

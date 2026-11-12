@@ -52,6 +52,10 @@ dotfiles=(
 
     ["$HOME/Library/Application Support/ruff/pyproject.toml"]="ruff/pyproject.toml"
 
+    ["$HOME/.hammerspoon/init.lua"]="hammerspoon/init.lua"
+
+    ["$HOME/.config/mpv/mpv.conf"]="mpv/mpv.conf"
+
     ["$HOME/Documents/Tokyonight Day.terminal"]="terminal.app/Tokyonight Day.terminal"
 
     ["$HOME/.config/python/global-requirements.txt"]="python/global-requirements.txt"
