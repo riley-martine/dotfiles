@@ -11,7 +11,6 @@ hs.dockIcon(false)
 
 local KEYS = {
   [61] = { mode = "session", flag = "alt" },
-  [54] = { mode = "brief", flag = "cmd" },
 }
 -- Shorter holds are modifier taps or chords, not dictation.
 local MIN_HOLD = 0.3
@@ -175,6 +174,13 @@ local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
   :behavior(hs.drawing.windowBehaviors.canJoinAllSpaces | hs.drawing.windowBehaviors.fullScreenAuxiliary)
   :html(html)
 
+local function stop(...)
+  for i = 1, select("#", ...) do
+    local t = select(i, ...)
+    if t then t:stop() end
+  end
+end
+
 local function js(fn, ...)
   local args = {}
   for i, v in ipairs({ ... }) do args[i] = hs.json.encode({ v }):sub(2, -2) end
@@ -182,9 +188,7 @@ local function js(fn, ...)
 end
 
 local function hideSink()
-  for _, t in ipairs({ settleTimer, timeoutTimer, emptyPoll }) do
-    if t then t:stop() end
-  end
+  stop(settleTimer, timeoutTimer, emptyPoll)
   settleTimer, timeoutTimer, emptyPoll = nil, nil, nil
   if briefTask and briefTask:isRunning() then briefTask:terminate() end
   briefTask = nil
@@ -277,9 +281,7 @@ end
 
 local function submit(text)
   if state ~= "waiting" then return end
-  for _, t in ipairs({ settleTimer, timeoutTimer, emptyPoll }) do
-    if t then t:stop() end
-  end
+  stop(settleTimer, timeoutTimer, emptyPoll)
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return cancel() end
   if mode == "brief" then return startBrief(text) end
@@ -307,9 +309,7 @@ voice:setCallback(function(msg)
   if state ~= "waiting" then return end
   if body.type == "submit" then return submit(body.text) end
   js("setState", "sending", "still")
-  for _, t in ipairs({ timeoutTimer, emptyPoll, settleTimer }) do
-    if t then t:stop() end
-  end
+  stop(timeoutTimer, emptyPoll, settleTimer)
   settleTimer = hs.timer.doAfter(SETTLE, function() submit(body.text) end)
 end)
 
