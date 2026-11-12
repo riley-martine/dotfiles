@@ -48,7 +48,8 @@ local TOOL_VERBS = {
 local html = [[
 <style>
   :root { --ink: #0c0a0e; --line: rgba(255,255,255,.07); --text: #eee8f2; --dim: #7d7486;
-    --ember: #e23a4e; --ember-glow: rgba(226,58,78,.45); }
+    --ember: #e23a4e; --ember-glow: rgba(226,58,78,.45); --tint: rgba(226,58,78,.13); }
+  [data-mode="brief"] { --ember: #6cc6e0; --ember-glow: rgba(108,198,224,.45); --tint: rgba(108,198,224,.12); }
   html, body { margin: 0; background: transparent; }
   /* The padding around .panel must hold the whole shadow; the window clips anything past it. */
   body { padding: 56px; color: var(--text);
@@ -57,7 +58,7 @@ local html = [[
     display: flex; gap: 18px; padding: 18px 22px 14px 18px; border-radius: 20px;
     border: 1px solid var(--line);
     background:
-      radial-gradient(90% 120% at 0% 50%, rgba(226,58,78,.13), transparent 60%),
+      radial-gradient(90% 120% at 0% 50%, var(--tint), transparent 60%),
       linear-gradient(180deg, #151218, var(--ink));
     box-shadow: 0 14px 34px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.35),
       inset 0 1px 0 rgba(255,255,255,.05);
@@ -76,6 +77,16 @@ local html = [[
   [data-look="still"] .core { animation: none; transform: scale(1.15); }
   [data-look="done"] .ring { animation-duration: 40s; }
   [data-look="done"] .core { animation: none; opacity: .75; }
+
+  .ripples { display: none; --dur: 2.4s; }
+  .ripples circle { stroke: var(--ember); stroke-width: 1; fill: none; vector-effect: non-scaling-stroke;
+    transform-origin: 50% 50%; animation: ripple var(--dur) ease-out infinite;
+    animation-delay: calc(var(--dur) * var(--i) / -3); }
+  @keyframes ripple { from { transform: scale(.25); opacity: .9; } to { transform: scale(1); opacity: 0; } }
+  [data-mode="brief"] .ring { display: none; }
+  [data-mode="brief"] .ripples { display: inline; }
+  [data-look="busy"] .ripples { --dur: .9s; }
+  [data-look="done"] .ripples circle { animation-play-state: paused; }
 
   .body { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   header { display: flex; justify-content: space-between; align-items: baseline;
@@ -99,6 +110,11 @@ local html = [[
       <circle cx="26" cy="26" r="17" stroke-dasharray="2 5"/>
       <line x1="26" y1="0" x2="26" y2="7"/><line x1="26" y1="45" x2="26" y2="52"/>
       <line x1="0" y1="26" x2="7" y2="26"/><line x1="45" y1="26" x2="52" y2="26"/>
+    </g>
+    <g class="ripples">
+      <circle cx="26" cy="26" r="25" style="--i: 0"/>
+      <circle cx="26" cy="26" r="25" style="--i: 1"/>
+      <circle cx="26" cy="26" r="25" style="--i: 2"/>
     </g>
     <circle class="core" cx="26" cy="26" r="6"/>
   </svg>
@@ -130,10 +146,13 @@ local html = [[
       post('size', { h: natural + 112 });
     });
   }
-  function setName(name) { $('n').textContent = name; }
-  function reset(name) {
+  function setMode(mode) {
+    panel.dataset.mode = mode;
+    $('n').textContent = mode === 'brief' ? 'claude · brief' : 'claude';
+  }
+  function reset(mode) {
     answered = false;
-    $('n').textContent = name;
+    setMode(mode);
     t.value = ''; t.hidden = false; q.hidden = true; a.hidden = true;
     $('f').innerHTML = FOOTERS.send;
     setState('listening', 'listening');
@@ -366,7 +385,7 @@ local function press(m)
   if front:bundleID() ~= hs.processInfo.bundleID then prevApp = front end
   local screen = hs.screen.mainScreen():frame()
   sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
-  js("reset", mode == "brief" and "claude · brief" or "claude")
+  js("reset", mode)
   sink:show()
 end
 
@@ -407,7 +426,7 @@ voiceTaps = {
         release()
       elseif m == "brief" and mode ~= "brief" then
         mode = "brief"
-        js("setName", "claude · brief")
+        js("setMode", "brief")
       end
     elseif state ~= "waiting" and m then
       press(m)
