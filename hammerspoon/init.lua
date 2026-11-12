@@ -7,11 +7,14 @@ hs.dockIcon(false)
 --   Right Option: new interactive `claude` session in iTerm.
 --   Right Command + Right Option: brief mode, a quick `claude -p` answered in
 --                  the panel; Enter on the answer continues it in iTerm.
+-- Double-tap instead of holding to dictate hands-free; tap Right Option to send.
 
 -- Device-dependent bits in CGEvent flags; plain flags don't say which side.
 local RIGHT_ALT, RIGHT_CMD, LEFT_ALT, LEFT_CMD = 0x40, 0x10, 0x20, 0x08
--- Shorter holds are modifier taps or chords, not dictation.
-local MIN_HOLD = 0.3
+-- Wispr's DICTATION_DEBOUNCE_DELAY. Wispr drops a hold shorter than this unless
+-- the key is pressed again within it of the first press, which latches hands-free;
+-- a third press within it dismisses.
+local DOUBLE_TAP = 0.5
 local TIMEOUT = 10
 local EMPTY_AFTER = 1.0
 local W, H = 664, 260
@@ -133,6 +136,7 @@ local html = [[
   const FOOTERS = {
     send: 'release to send',
     cancel: '<kbd>esc</kbd> cancel',
+    latched: '<kbd>⌥</kbd> send · <kbd>esc</kbd> cancel',
     resume: '<kbd>⏎</kbd> continue in terminal · <kbd>esc</kbd> dismiss',
     dismiss: '<kbd>esc</kbd> dismiss',
   };
@@ -140,6 +144,7 @@ local html = [[
   const post = (type, extra) =>
     webkit.messageHandlers.voice.postMessage(Object.assign({ type, text: t.value }, extra));
   function setState(label, look) { $('s').textContent = label; panel.dataset.look = look; }
+  function setFooter(key) { $('f').innerHTML = FOOTERS[key]; }
   function fit() {
     requestAnimationFrame(() => {
       const natural = panel.offsetHeight - a.clientHeight + a.scrollHeight;
@@ -184,6 +189,7 @@ local html = [[
 ]]
 
 -- idle → holding (shown, not focused) → waiting (for Wispr's paste)
+--   or holding → tapped → latched (second press) → waiting (next press)
 --   session: → idle, iTerm opened
 --   brief:   → thinking → answered → idle
 -- Wispr pastes by reactivating whichever app was focused when dictation began and
@@ -389,8 +395,7 @@ local function press(m)
   sink:show()
 end
 
-local function release()
-  if hs.timer.secondsSinceEpoch() - pressedAt < MIN_HOLD then return hideSink() end
+local function await()
   state = "waiting"
   js("setState", "transcribing", "busy")
   timeoutTimer = hs.timer.doAfter(TIMEOUT, cancel)
@@ -406,6 +411,25 @@ local function release()
       cancel()
     end
   end)
+end
+
+local function release()
+  local left = pressedAt + DOUBLE_TAP - hs.timer.secondsSinceEpoch()
+  if left <= 0 then return await() end
+  state = "tapped"
+  timeoutTimer = hs.timer.doAfter(left, hideSink)
+end
+
+local function latch()
+  stop(timeoutTimer)
+  state = "latched"
+  js("setState", "hands-free", "listening")
+  js("setFooter", "latched")
+end
+
+local function unlatch()
+  if hs.timer.secondsSinceEpoch() - pressedAt < DOUBLE_TAP then return cancel() end
+  await()
 end
 
 -- Right Option alone → session; with Right Command → brief; anything else → nil.
@@ -428,6 +452,10 @@ voiceTaps = {
         mode = "brief"
         js("setMode", "brief")
       end
+    elseif state == "tapped" then
+      if m then latch() end
+    elseif state == "latched" then
+      if m then unlatch() end
     elseif state ~= "waiting" and m then
       press(m)
     end
@@ -437,6 +465,11 @@ voiceTaps = {
     -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
     if state == "holding" then
       hideSink()
+      return false
+    end
+    -- Wispr binds Escape to dismiss.
+    if state == "latched" and e:getKeyCode() == hs.keycodes.map.escape then
+      cancel()
       return false
     end
     if state == "waiting" and e:getKeyCode() == hs.keycodes.map.v and e:getFlags().cmd then
