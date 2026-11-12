@@ -1,6 +1,26 @@
 #!/usr/bin/env bash
 # Send one command to the most recently started mpv over its JSON IPC socket.
 # Usage: mpvctl cycle pause | mpvctl get_property media-title | mpvctl seek -10
+#
+# mpv's IPC can also run programs (run, subprocess) and load scripts or set
+# arbitrary options, and Evoke's brief mode may call this unattended, so only
+# playback commands and a fixed set of properties pass.
 set -euo pipefail
+
+case "${1:-}" in
+get_property | seek | playlist-next | playlist-prev | show-text | stop | quit | frame-step | frame-back-step) ;;
+loadfile)
+    [ $# -le 3 ] || { echo "mpvctl: loadfile takes a path and optional flag only" >&2; exit 2; }
+    ;;
+cycle | add | multiply | set | set_property)
+    case "${2:-}" in
+    pause | volume | mute | speed | fullscreen | sub-visibility | sid | aid | sub-delay | audio-delay | \
+        playlist-pos | time-pos | percent-pos | loop-file | loop-playlist) ;;
+    *) echo "mpvctl: property '${2:-}' not allowed" >&2; exit 2 ;;
+    esac
+    ;;
+*) echo "mpvctl: command '${1:-}' not allowed" >&2; exit 2 ;;
+esac
+
 jq -nc '{command: $ARGS.positional}' --args "$@" | nc -U -w 1 /tmp/mpv.sock ||
     { echo "mpvctl: no mpv listening on /tmp/mpv.sock" >&2; exit 1; }
