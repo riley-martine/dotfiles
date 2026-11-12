@@ -2,29 +2,46 @@ require("hs.ipc")
 hs.autoLaunch(true)
 hs.dockIcon(false)
 
--- Evoke. Hold Right Option: Wispr Flow (also bound to Right Option as push-to-talk)
--- pastes the transcript into a small box here, which then starts a new
--- `claude` session in iTerm with it as the prompt.
+-- Evoke. Hold a key, speak, release: Wispr Flow (with both keys bound as
+-- push-to-talk) pastes the transcript into a panel here.
+--   Right Option: new interactive `claude` session in iTerm.
+--   Right Command: brief mode, a quick `claude -p` answered in the panel;
+--                  Enter on the answer continues it in iTerm.
 -- Enter submits typed text, Escape cancels.
 
-local RIGHT_ALT = 61
--- Shorter holds are Option taps or chords, not dictation.
+local KEYS = {
+  [61] = { mode = "session", flag = "alt" },
+  [54] = { mode = "brief", flag = "cmd" },
+}
+-- Shorter holds are modifier taps or chords, not dictation.
 local MIN_HOLD = 0.3
 local SETTLE = 1.0
 local TIMEOUT = 10
+local W, H = 664, 260
+local FISH = "/opt/homebrew/bin/fish"
 local CLAUDE_CWD = "~/dev"
 local WISPR_DB = os.getenv("HOME") .. "/Library/Application Support/Wispr Flow/flow.sqlite"
-local W, H = 664, 260
+local BRIEF_ARGS = {
+  "--model", "opus", "--effort", "low",
+  "--output-format", "stream-json", "--verbose",
+  "--append-system-prompt",
+  "You are answering in a small overlay panel the user glanced at. Reply in plain text, no markdown, " ..
+  "at most three short sentences. To control the running mpv, use `mpvctl <command> [args...]` " ..
+  "(mpv JSON IPC commands, e.g. `mpvctl cycle pause`, `mpvctl get_property media-title`, `mpvctl seek -10`).",
+  -- --allowedTools is variadic, so it stays last.
+  "--allowedTools", "WebSearch", "WebFetch", "Bash(mpvctl *)",
+}
+local TOOL_VERBS = { WebSearch = "searching", WebFetch = "reading", Bash = "running" }
 
 local html = [[
 <style>
   :root { --ink: #0c0a0e; --line: rgba(255,255,255,.07); --text: #eee8f2; --dim: #7d7486;
     --ember: #e23a4e; --ember-glow: rgba(226,58,78,.45); }
-  html, body { margin: 0; height: 100%; background: transparent; }
-  body { display: grid; place-items: center; color: var(--text);
+  html, body { margin: 0; background: transparent; }
+  /* The padding around .panel must hold the whole shadow; the window clips anything past it. */
+  body { padding: 56px; color: var(--text);
     font: 15px/1.45 -apple-system, "SF Pro Text", sans-serif; -webkit-font-smoothing: antialiased; }
-  /* The margin around .panel must hold the whole shadow; the window clips anything past it. */
-  .panel { box-sizing: border-box; width: calc(100% - 112px); height: calc(100% - 112px);
+  .panel { box-sizing: border-box; min-height: 148px; max-height: calc(100vh - 112px);
     display: flex; gap: 18px; padding: 18px 22px 14px 18px; border-radius: 20px;
     border: 1px solid var(--line);
     background:
@@ -35,30 +52,35 @@ local html = [[
     animation: rise .14s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
 
-  .sigil { flex: none; width: 52px; height: 52px; align-self: center; overflow: visible; }
+  .sigil { flex: none; width: 52px; height: 52px; margin-top: 31px; overflow: visible; }
   .ring { transform-origin: 50% 50%; animation: turn 14s linear infinite; }
   .ring circle, .ring line { stroke: var(--ember); stroke-width: 1; fill: none; opacity: .55; }
   .core { fill: var(--ember); transform-origin: 50% 50%;
     filter: drop-shadow(0 0 6px var(--ember-glow)); animation: breathe 1.1s ease-in-out infinite; }
   @keyframes turn { to { transform: rotate(360deg); } }
   @keyframes breathe { 50% { transform: scale(.55); opacity: .6; } }
-  [data-state="transcribing"] .ring { animation-duration: 3s; }
-  [data-state="transcribing"] .core { animation-duration: .5s; }
-  [data-state="sending"] .core { animation: none; transform: scale(1.15); }
+  [data-look="busy"] .ring { animation-duration: 3s; }
+  [data-look="busy"] .core { animation-duration: .5s; }
+  [data-look="still"] .core { animation: none; transform: scale(1.15); }
+  [data-look="done"] .ring { animation-duration: 40s; }
+  [data-look="done"] .core { animation: none; opacity: .75; }
 
   .body { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   header { display: flex; justify-content: space-between; align-items: baseline;
     font-size: 11px; letter-spacing: .18em; text-transform: lowercase; }
   .name { color: var(--text); opacity: .9; }
   .state { color: var(--ember); }
-  textarea { flex: 1; margin-top: 6px; padding: 0; background: transparent; color: inherit;
+  textarea { height: 76px; margin-top: 6px; padding: 0; background: transparent; color: inherit;
     border: 0; outline: none; resize: none; font: inherit; font-size: 17px; caret-color: var(--ember); }
   textarea::placeholder { color: var(--dim); }
-  footer { font-size: 11px; color: var(--dim); letter-spacing: .04em; }
+  .q { margin-top: 6px; color: var(--dim); font-size: 13px; }
+  .a { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 8px 0 12px;
+    font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  footer { margin-top: auto; font-size: 11px; color: var(--dim); letter-spacing: .04em; }
   kbd { font: inherit; color: var(--text); opacity: .7; }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
-<div class="panel" data-state="listening">
+<div class="panel" data-look="listening">
   <svg class="sigil" viewBox="0 0 52 52" aria-hidden="true">
     <g class="ring">
       <circle cx="26" cy="26" r="23"/>
@@ -69,35 +91,74 @@ local html = [[
     <circle class="core" cx="26" cy="26" r="6"/>
   </svg>
   <div class="body">
-    <header><span class="name">claude</span><span class="state" id="s">listening</span></header>
+    <header><span class="name" id="n">claude</span><span class="state" id="s">listening</span></header>
     <textarea id="t" placeholder="speak, or type…"></textarea>
-    <footer><kbd>⏎</kbd> send · <kbd>esc</kbd> dismiss</footer>
+    <div class="q" id="q" hidden></div>
+    <div class="a" id="a" hidden></div>
+    <footer id="f"></footer>
   </div>
 </div>
 <script>
-  const t = document.getElementById('t');
+  const $ = (id) => document.getElementById(id);
+  const t = $('t'), q = $('q'), a = $('a');
   const panel = document.querySelector('.panel');
-  function setState(s) { panel.dataset.state = s; document.getElementById('s').textContent = s; }
-  function reset() {
-    t.value = '';
-    setState('listening');
+  const FOOTERS = {
+    send: '<kbd>⏎</kbd> send · <kbd>esc</kbd> dismiss',
+    cancel: '<kbd>esc</kbd> cancel',
+    resume: '<kbd>⏎</kbd> continue in terminal · <kbd>esc</kbd> dismiss',
+    dismiss: '<kbd>esc</kbd> dismiss',
+  };
+  let answered = false;
+  const post = (type, extra) =>
+    webkit.messageHandlers.voice.postMessage(Object.assign({ type, text: t.value }, extra));
+  function setState(label, look) { $('s').textContent = label; panel.dataset.look = look; }
+  function fit() {
+    requestAnimationFrame(() => {
+      const natural = panel.offsetHeight - a.clientHeight + a.scrollHeight;
+      post('size', { h: natural + 112 });
+    });
+  }
+  function reset(name) {
+    answered = false;
+    $('n').textContent = name;
+    t.value = ''; t.hidden = false; q.hidden = true; a.hidden = true;
+    $('f').innerHTML = FOOTERS.send;
+    setState('listening', 'listening');
     panel.style.animation = 'none';
     void panel.offsetWidth;
     panel.style.animation = '';
   }
-  const post = (type) => webkit.messageHandlers.voice.postMessage({ type, text: t.value });
+  function showQuestion(text) {
+    t.hidden = true;
+    q.textContent = text; q.hidden = false;
+    $('f').innerHTML = FOOTERS.cancel;
+    fit();
+  }
+  function showAnswer(text, footer) {
+    answered = true;
+    a.textContent = text; a.hidden = false; a.scrollTop = 0;
+    $('f').innerHTML = FOOTERS[footer];
+    fit();
+  }
   t.addEventListener('input', () => post('input'));
-  t.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); post('submit'); }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      post(answered ? 'resume' : 'submit');
+    }
     if (e.key === 'Escape') post('cancel');
   });
+  window.addEventListener('blur', () => post('blur'));
 </script>
 ]]
 
--- idle → holding (shown; focused once held MIN_HOLD) → waiting (for Wispr's paste) → idle
+-- idle → holding (shown; focused once held MIN_HOLD) → waiting (for Wispr's paste)
+--   session: → idle, iTerm opened
+--   brief:   → thinking → answered → idle
 -- Wispr picks its paste target around key release, so focus must move before then.
 local state = "idle"
-local prevApp, pressedAt, focusTimer, settleTimer, timeoutTimer, emptyPoll
+local mode, heldKey, prevApp, pressedAt, briefTask, briefSession
+local focusTimer, settleTimer, timeoutTimer, emptyPoll
 
 local voice = hs.webview.usercontent.new("voice")
 local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
@@ -109,13 +170,19 @@ local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
   :behavior(hs.drawing.windowBehaviors.canJoinAllSpaces | hs.drawing.windowBehaviors.fullScreenAuxiliary)
   :html(html)
 
-local function js(code) sink:evaluateJavaScript(code) end
+local function js(fn, ...)
+  local args = {}
+  for i, v in ipairs({ ... }) do args[i] = hs.json.encode({ v }):sub(2, -2) end
+  sink:evaluateJavaScript(fn .. "(" .. table.concat(args, ",") .. ")")
+end
 
 local function hideSink()
   for _, t in ipairs({ focusTimer, settleTimer, timeoutTimer, emptyPoll }) do
     if t then t:stop() end
   end
   focusTimer, settleTimer, timeoutTimer, emptyPoll = nil, nil, nil, nil
+  if briefTask and briefTask:isRunning() then briefTask:terminate() end
+  briefTask = nil
   state = "idle"
   sink:hide()
 end
@@ -125,40 +192,114 @@ local function cancel()
   if prevApp then prevApp:activate() end
 end
 
-local function launchClaude(text)
+local function resize(h)
+  local f = sink:frame()
+  local screen = hs.screen.mainScreen():frame()
+  sink:frame({ x = f.x, y = f.y, w = W, h = math.max(H, math.min(h, screen.h * 0.7)) })
+end
+
+-- fish -c is a non-login shell, so config.fish doesn't start tmux.
+-- The script must not contain double quotes or backslashes.
+local function openInTerm(script)
+  hs.osascript.applescript(string.format([[
+    tell application "iTerm"
+      create window with default profile command "%s -c \"cd %s; %s\""
+      activate
+    end tell
+  ]], FISH, CLAUDE_CWD, script))
+end
+
+local function launchSession(text)
   local path = os.tmpname()
   local f = io.open(path, "w")
   f:write(text)
   f:close()
-  -- fish -c is a non-login shell, so config.fish doesn't start tmux.
-  local cmd = string.format(
-    '/opt/homebrew/bin/fish -c \\"cd %s; set p (string collect < %s); command rm %s; exec claude $p\\"',
-    CLAUDE_CWD, path, path)
-  hs.osascript.applescript(string.format([[
-    tell application "iTerm"
-      create window with default profile command "%s"
-      activate
-    end tell
-  ]], cmd))
+  openInTerm(string.format("set p (string collect < %s); command rm %s; exec claude $p", path, path))
+end
+
+local function finishBrief(text, footer)
+  state = "answered"
+  js("setState", footer == "resume" and "answered" or "failed", "done")
+  js("showAnswer", text, footer)
+end
+
+local function onBriefEvent(line)
+  local ok, ev = pcall(hs.json.decode, line)
+  if not ok or type(ev) ~= "table" or state ~= "thinking" then return end
+  if ev.type == "assistant" then
+    for _, c in ipairs(ev.message and ev.message.content or {}) do
+      if c.type == "tool_use" then js("setState", TOOL_VERBS[c.name] or "working", "busy") end
+    end
+  elseif ev.type == "result" then
+    briefSession = ev.session_id
+    local resumable = briefSession and briefSession:match("^[%w%-]+$")
+    finishBrief(ev.result or "(no answer)", resumable and "resume" or "dismiss")
+  end
+end
+
+local function startBrief(text)
+  state = "thinking"
+  briefSession = nil
+  js("setState", "thinking", "busy")
+  js("showQuestion", text)
+  local buf = ""
+  local function feed(chunk)
+    buf = buf .. (chunk or "")
+    for line in buf:gmatch("([^\n]*)\n") do onBriefEvent(line) end
+    buf = buf:match("[^\n]*$")
+  end
+  local args = { "-c", string.format("cd %s; exec claude -p $argv[2..-1] -- $argv[1] < /dev/null", CLAUDE_CWD), text }
+  for _, a in ipairs(BRIEF_ARGS) do args[#args + 1] = a end
+  local task
+  task = hs.task.new(FISH, function(code, out, err)
+    if task ~= briefTask then return end
+    feed(out)
+    onBriefEvent(buf)
+    briefTask = nil
+    if state == "thinking" then
+      local msg = (err or ""):gsub("%s+$", "")
+      finishBrief(msg ~= "" and msg or ("claude exited with code " .. code), "dismiss")
+    end
+  end, function(_, out)
+    if task == briefTask then feed(out) end
+    return true
+  end, args)
+  briefTask = task
+  task:start()
 end
 
 local function submit(text)
   if state ~= "waiting" then return end
-  hideSink()
-  text = text:gsub("^%s+", ""):gsub("%s+$", "")
-  if text == "" then
-    if prevApp then prevApp:activate() end
-    return
+  for _, t in ipairs({ settleTimer, timeoutTimer, emptyPoll }) do
+    if t then t:stop() end
   end
-  launchClaude(text)
+  text = text:gsub("^%s+", ""):gsub("%s+$", "")
+  if text == "" then return cancel() end
+  if mode == "brief" then return startBrief(text) end
+  hideSink()
+  launchSession(text)
 end
 
 voice:setCallback(function(msg)
   local body = msg.body
-  if state ~= "waiting" then return end
+  if body.type == "size" then return resize(body.h) end
+  if state == "idle" then return end
   if body.type == "cancel" then return cancel() end
+  -- Clicking elsewhere dismisses a brief answer, without stealing focus back.
+  if body.type == "blur" then
+    if state == "thinking" or state == "answered" then hideSink() end
+    return
+  end
+  if body.type == "resume" then
+    if state == "answered" and briefSession then
+      hideSink()
+      openInTerm("exec claude --resume " .. briefSession)
+    end
+    return
+  end
+  if state ~= "waiting" then return end
   if body.type == "submit" then return submit(body.text) end
-  js("setState('sending')")
+  js("setState", "sending", "still")
   for _, t in ipairs({ timeoutTimer, emptyPoll, settleTimer }) do
     if t then t:stop() end
   end
@@ -181,48 +322,63 @@ local function wisprGotNothing()
   return empty
 end
 
-local function press()
+local function press(keycode)
+  if state ~= "idle" then hideSink() end
   state = "holding"
+  heldKey = keycode
+  mode = KEYS[keycode].mode
   pressedAt = hs.timer.secondsSinceEpoch()
-  prevApp = hs.application.frontmostApplication()
+  local front = hs.application.frontmostApplication()
+  if front:bundleID() ~= hs.processInfo.bundleID then prevApp = front end
   local screen = hs.screen.mainScreen():frame()
   sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
-  js("reset()")
+  js("reset", mode == "brief" and "claude · brief" or "claude")
   sink:show()
   focusTimer = hs.timer.doAfter(MIN_HOLD, function()
     focusTimer = nil
     hs.focus()
     sink:hswindow():focus()
-    js("t.focus()")
+    sink:evaluateJavaScript("t.focus()")
   end)
 end
 
 local function release()
   if focusTimer then return hideSink() end
   state = "waiting"
-  js("setState('transcribing')")
+  js("setState", "transcribing", "busy")
   timeoutTimer = hs.timer.doAfter(TIMEOUT, cancel)
   emptyPoll = hs.timer.doEvery(0.15, function()
     if wisprGotNothing() then cancel() end
   end)
 end
 
-local function onlyRightAlt(flags)
-  return flags.alt and not (flags.cmd or flags.ctrl or flags.shift or flags.fn)
+local MODIFIERS = { "alt", "cmd", "ctrl", "shift", "fn" }
+local function onlyModifier(flags, want)
+  if not flags[want] then return false end
+  for _, m in ipairs(MODIFIERS) do
+    if m ~= want and flags[m] then return false end
+  end
+  return true
 end
 
 voiceTaps = {
   hs.eventtap.new({ hs.eventtap.event.types.flagsChanged }, function(e)
-    if e:getKeyCode() ~= RIGHT_ALT then return false end
-    if onlyRightAlt(e:getFlags()) then
-      if state == "idle" then press() end
-    elseif state == "holding" then
-      release()
+    local code = e:getKeyCode()
+    local key = KEYS[code]
+    if not key then return false end
+    local flags = e:getFlags()
+    if state == "holding" then
+      if code == heldKey and not flags[key.flag] then release() end
+    elseif state ~= "waiting" and onlyModifier(flags, key.flag) then
+      press(code)
     end
     return false
   end),
+  -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
   hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function()
-    if focusTimer then hideSink() end
+    if state == "holding" then
+      if focusTimer then hideSink() else cancel() end
+    end
     return false
   end),
 }

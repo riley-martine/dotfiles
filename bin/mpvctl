@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Send one command to the most recently started mpv over its JSON IPC socket.
+# Usage: mpvctl cycle pause | mpvctl get_property media-title | mpvctl seek -10
+set -euo pipefail
+jq -nc '{command: $ARGS.positional}' --args "$@" | nc -U -w 1 /tmp/mpv.sock ||
+    { echo "mpvctl: no mpv listening on /tmp/mpv.sock" >&2; exit 1; }
