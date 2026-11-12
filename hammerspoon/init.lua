@@ -21,14 +21,18 @@ local W, H = 664, 260
 local FISH = "/opt/homebrew/bin/fish"
 local CLAUDE_CWD = "~/dev"
 local WISPR_DB = os.getenv("HOME") .. "/Library/Application Support/Wispr Flow/flow.sqlite"
+-- Brief mode skips user settings, CLAUDE.md, memory, hooks and MCP servers
+-- (45k → 7k tokens of context), so the prompt carries the few facts it needs.
+local BRIEF_PROMPT =
+  "You answer quick questions in a small overlay panel the user glances at. Plain text, no markdown, " ..
+  "at most three short sentences; end with a kaomoji. The user lives in Denver, Colorado. It is now %s. " ..
+  "To control the running mpv, use `mpvctl <command> [args...]` (mpv JSON IPC commands, e.g. " ..
+  "`mpvctl cycle pause`, `mpvctl get_property media-title`, `mpvctl seek -10`)."
 local BRIEF_ARGS = {
-  "--model", "opus", "--effort", "low",
+  "--model", "sonnet", "--effort", "low",
   "--output-format", "stream-json", "--verbose",
-  "--append-system-prompt",
-  "You are answering in a small overlay panel the user glanced at. Reply in plain text, no markdown, " ..
-  "at most three short sentences. To control the running mpv, use `mpvctl <command> [args...]` " ..
-  "(mpv JSON IPC commands, e.g. `mpvctl cycle pause`, `mpvctl get_property media-title`, `mpvctl seek -10`).",
-  -- --allowedTools is variadic, so it stays last.
+  "--setting-sources", "local", "--strict-mcp-config", "--disable-slash-commands",
+  "--tools", "WebSearch", "WebFetch", "Bash",
   "--allowedTools", "WebSearch", "WebFetch", "Bash(mpvctl *)",
 }
 local TOOL_VERBS = { WebSearch = "searching", WebFetch = "reading", Bash = "running" }
@@ -152,13 +156,14 @@ local html = [[
 </script>
 ]]
 
--- idle → holding (shown; focused once held MIN_HOLD) → waiting (for Wispr's paste)
+-- idle → holding (shown, focused) → waiting (for Wispr's paste)
 --   session: → idle, iTerm opened
 --   brief:   → thinking → answered → idle
--- Wispr picks its paste target around key release, so focus must move before then.
+-- Wispr records the focused element a moment into the hold and reactivates it to
+-- paste, so the panel takes focus as soon as the key goes down.
 local state = "idle"
 local mode, heldKey, prevApp, pressedAt, briefTask, briefSession
-local focusTimer, settleTimer, timeoutTimer, emptyPoll
+local settleTimer, timeoutTimer, emptyPoll
 
 local voice = hs.webview.usercontent.new("voice")
 local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
@@ -177,10 +182,10 @@ local function js(fn, ...)
 end
 
 local function hideSink()
-  for _, t in ipairs({ focusTimer, settleTimer, timeoutTimer, emptyPoll }) do
+  for _, t in ipairs({ settleTimer, timeoutTimer, emptyPoll }) do
     if t then t:stop() end
   end
-  focusTimer, settleTimer, timeoutTimer, emptyPoll = nil, nil, nil, nil
+  settleTimer, timeoutTimer, emptyPoll = nil, nil, nil
   if briefTask and briefTask:isRunning() then briefTask:terminate() end
   briefTask = nil
   state = "idle"
@@ -250,6 +255,8 @@ local function startBrief(text)
   end
   local args = { "-c", string.format("cd %s; exec claude -p $argv[2..-1] -- $argv[1] < /dev/null", CLAUDE_CWD), text }
   for _, a in ipairs(BRIEF_ARGS) do args[#args + 1] = a end
+  args[#args + 1] = "--system-prompt"
+  args[#args + 1] = string.format(BRIEF_PROMPT, os.date("%A %Y-%m-%d %H:%M %Z"))
   local task
   task = hs.task.new(FISH, function(code, out, err)
     if task ~= briefTask then return end
@@ -334,16 +341,13 @@ local function press(keycode)
   sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
   js("reset", mode == "brief" and "claude · brief" or "claude")
   sink:show()
-  focusTimer = hs.timer.doAfter(MIN_HOLD, function()
-    focusTimer = nil
-    hs.focus()
-    sink:hswindow():focus()
-    sink:evaluateJavaScript("t.focus()")
-  end)
+  hs.focus()
+  sink:hswindow():focus()
+  sink:evaluateJavaScript("t.focus()")
 end
 
 local function release()
-  if focusTimer then return hideSink() end
+  if hs.timer.secondsSinceEpoch() - pressedAt < MIN_HOLD then return cancel() end
   state = "waiting"
   js("setState", "transcribing", "busy")
   timeoutTimer = hs.timer.doAfter(TIMEOUT, cancel)
@@ -375,11 +379,13 @@ voiceTaps = {
     return false
   end),
   -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
-  hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function()
-    if state == "holding" then
-      if focusTimer then hideSink() else cancel() end
-    end
-    return false
+  -- The panel has focus by then, so hand focus back and replay the key there.
+  hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(e)
+    if state ~= "holding" then return false end
+    cancel()
+    local replay = e:copy()
+    hs.timer.doAfter(0.08, function() replay:post() end)
+    return true
   end),
 }
 for _, tap in ipairs(voiceTaps) do tap:start() end
