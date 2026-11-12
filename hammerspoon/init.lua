@@ -2,7 +2,7 @@ require("hs.ipc")
 hs.autoLaunch(true)
 hs.dockIcon(false)
 
--- Hold Right Option: Wispr Flow (also bound to Right Option as push-to-talk)
+-- Evoke. Hold Right Option: Wispr Flow (also bound to Right Option as push-to-talk)
 -- pastes the transcript into a small box here, which then starts a new
 -- `claude` session in iTerm with it as the prompt.
 -- Enter submits typed text, Escape cancels.
