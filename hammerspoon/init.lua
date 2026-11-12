@@ -2,19 +2,18 @@ require("hs.ipc")
 hs.autoLaunch(true)
 hs.dockIcon(false)
 
--- Evoke. Hold a key, speak, release: Wispr Flow (with both keys bound as
--- push-to-talk) pastes the transcript into a panel here.
+-- Evoke. Hold a key, speak, release: Wispr Flow (with both bound as
+-- push-to-talk) transcribes, and the panel takes the transcript.
 --   Right Option: new interactive `claude` session in iTerm.
 --   Right Command + Right Option: brief mode, a quick `claude -p` answered in
 --                  the panel; Enter on the answer continues it in iTerm.
--- Enter submits typed text, Escape cancels.
 
 -- Device-dependent bits in CGEvent flags; plain flags don't say which side.
 local RIGHT_ALT, RIGHT_CMD, LEFT_ALT, LEFT_CMD = 0x40, 0x10, 0x20, 0x08
 -- Shorter holds are modifier taps or chords, not dictation.
 local MIN_HOLD = 0.3
-local SETTLE = 1.0
 local TIMEOUT = 10
+local EMPTY_AFTER = 1.0
 local W, H = 664, 260
 local FISH = "/opt/homebrew/bin/fish"
 local CLAUDE_CWD = "~/dev"
@@ -94,7 +93,7 @@ local html = [[
   </svg>
   <div class="body">
     <header><span class="name" id="n">claude</span><span class="state" id="s">listening</span></header>
-    <textarea id="t" placeholder="speak, or type…"></textarea>
+    <textarea id="t" placeholder="speak…" readonly></textarea>
     <div class="q" id="q" hidden></div>
     <div class="a" id="a" hidden></div>
     <footer id="f"></footer>
@@ -105,7 +104,7 @@ local html = [[
   const t = $('t'), q = $('q'), a = $('a');
   const panel = document.querySelector('.panel');
   const FOOTERS = {
-    send: '<kbd>⏎</kbd> send · <kbd>esc</kbd> dismiss',
+    send: 'release to send',
     cancel: '<kbd>esc</kbd> cancel',
     resume: '<kbd>⏎</kbd> continue in terminal · <kbd>esc</kbd> dismiss',
     dismiss: '<kbd>esc</kbd> dismiss',
@@ -143,11 +142,10 @@ local html = [[
     $('f').innerHTML = FOOTERS[footer];
     fit();
   }
-  t.addEventListener('input', () => post('input'));
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      post(answered ? 'resume' : 'submit');
+      if (answered) post('resume');
     }
     if (e.key === 'Escape') post('cancel');
   });
@@ -155,14 +153,16 @@ local html = [[
 </script>
 ]]
 
--- idle → holding (shown, focused) → waiting (for Wispr's paste)
+-- idle → holding (shown, not focused) → waiting (for Wispr's paste)
 --   session: → idle, iTerm opened
 --   brief:   → thinking → answered → idle
--- Wispr records the focused element a moment into the hold and reactivates it to
--- paste, so the panel takes focus as soon as the key goes down.
+-- Wispr pastes by reactivating whichever app was focused when dictation began and
+-- sending Cmd+V, with the transcript on the clipboard. While waiting, that Cmd+V
+-- is swallowed and the clipboard read instead, so the target app never matters.
 local state = "idle"
-local mode, prevApp, pressedAt, briefTask, briefSession
-local settleTimer, timeoutTimer, emptyPoll
+local mode, prevApp, pressedAt, pasteCount, briefTask, briefSession
+local timeoutTimer, emptyPoll
+
 
 local voice = hs.webview.usercontent.new("voice")
 local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
@@ -188,8 +188,8 @@ local function js(fn, ...)
 end
 
 local function hideSink()
-  stop(settleTimer, timeoutTimer, emptyPoll)
-  settleTimer, timeoutTimer, emptyPoll = nil, nil, nil
+  stop(timeoutTimer, emptyPoll)
+  timeoutTimer, emptyPoll = nil, nil
   if briefTask and briefTask:isRunning() then briefTask:terminate() end
   briefTask = nil
   state = "idle"
@@ -197,8 +197,9 @@ local function hideSink()
 end
 
 local function cancel()
+  local hadFocus = hs.application.frontmostApplication():bundleID() == hs.processInfo.bundleID
   hideSink()
-  if prevApp then prevApp:activate() end
+  if hadFocus and prevApp then prevApp:activate() end
 end
 
 local function resize(h)
@@ -227,6 +228,8 @@ local function launchSession(text)
 end
 
 local function finishBrief(text, footer)
+  hs.focus()
+  sink:hswindow():focus()
   state = "answered"
   js("setState", footer == "resume" and "answered" or "failed", "done")
   js("showAnswer", text, footer)
@@ -280,13 +283,23 @@ local function startBrief(text)
 end
 
 local function submit(text)
-  if state ~= "waiting" then return end
-  stop(settleTimer, timeoutTimer, emptyPoll)
+  stop(timeoutTimer, emptyPoll)
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return cancel() end
-  if mode == "brief" then return startBrief(text) end
+  if mode == "brief" then
+    hs.focus()
+    sink:hswindow():focus()
+    return startBrief(text)
+  end
   hideSink()
   launchSession(text)
+end
+
+local function takePaste()
+  if state ~= "waiting" then return end
+  local text = hs.pasteboard.readString()
+  local changed = hs.pasteboard.changeCount() ~= pasteCount
+  if changed and text then submit(text) end
 end
 
 voice:setCallback(function(msg)
@@ -294,9 +307,10 @@ voice:setCallback(function(msg)
   if body.type == "size" then return resize(body.h) end
   if state == "idle" then return end
   if body.type == "cancel" then return cancel() end
-  -- Clicking elsewhere dismisses a brief answer, without stealing focus back.
+  -- Clicking away from an answer dismisses it. While thinking, focus can be taken
+  -- by prompts like Little Snitch's, so blur is ignored then.
   if body.type == "blur" then
-    if state == "thinking" or state == "answered" then hideSink() end
+    if state == "answered" then hideSink() end
     return
   end
   if body.type == "resume" then
@@ -306,16 +320,11 @@ voice:setCallback(function(msg)
     end
     return
   end
-  if state ~= "waiting" then return end
-  if body.type == "submit" then return submit(body.text) end
-  js("setState", "sending", "still")
-  stop(timeoutTimer, emptyPoll, settleTimer)
-  settleTimer = hs.timer.doAfter(SETTLE, function() submit(body.text) end)
 end)
 
--- Wispr logs each dictation to History once finished; one with no words means
--- nothing will be pasted. Rows still in flight have a NULL status.
-local function wisprGotNothing()
+-- Wispr writes each dictation's History row with no words first and fills them in
+-- once transcribed, so only a row that stays wordless for EMPTY_AFTER is empty.
+local function wisprRowEmpty()
   local db = hs.sqlite3.open(WISPR_DB, hs.sqlite3.OPEN_READONLY)
   if not db then return false end
   local since = os.date("!%Y-%m-%d %H:%M:%S", math.floor(pressedAt) - 1)
@@ -334,24 +343,31 @@ local function press(m)
   state = "holding"
   mode = m
   pressedAt = hs.timer.secondsSinceEpoch()
+  pasteCount = hs.pasteboard.changeCount()
   local front = hs.application.frontmostApplication()
   if front:bundleID() ~= hs.processInfo.bundleID then prevApp = front end
   local screen = hs.screen.mainScreen():frame()
   sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
   js("reset", mode == "brief" and "claude · brief" or "claude")
   sink:show()
-  hs.focus()
-  sink:hswindow():focus()
-  sink:evaluateJavaScript("t.focus()")
 end
 
 local function release()
-  if hs.timer.secondsSinceEpoch() - pressedAt < MIN_HOLD then return cancel() end
+  if hs.timer.secondsSinceEpoch() - pressedAt < MIN_HOLD then return hideSink() end
   state = "waiting"
   js("setState", "transcribing", "busy")
   timeoutTimer = hs.timer.doAfter(TIMEOUT, cancel)
+  local emptySince
   emptyPoll = hs.timer.doEvery(0.15, function()
-    if wisprGotNothing() then cancel() end
+    if not wisprRowEmpty() then
+      emptySince = nil
+      return
+    end
+    local now = hs.timer.secondsSinceEpoch()
+    emptySince = emptySince or now
+    if now - emptySince >= EMPTY_AFTER then
+      cancel()
+    end
   end)
 end
 
@@ -380,14 +396,17 @@ voiceTaps = {
     end
     return false
   end),
-  -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
-  -- The panel has focus by then, so hand focus back and replay the key there.
   hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(e)
-    if state ~= "holding" then return false end
-    cancel()
-    local replay = e:copy()
-    hs.timer.doAfter(0.08, function() replay:post() end)
-    return true
+    -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
+    if state == "holding" then
+      hideSink()
+      return false
+    end
+    if state == "waiting" and e:getKeyCode() == hs.keycodes.map.v and e:getFlags().cmd then
+      hs.timer.doAfter(0, takePaste)
+      return true
+    end
+    return false
   end),
 }
 for _, tap in ipairs(voiceTaps) do tap:start() end
