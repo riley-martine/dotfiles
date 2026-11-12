@@ -94,9 +94,10 @@ local html = [[
 </script>
 ]]
 
--- idle → holding (shown, unfocused) → waiting (focused, for Wispr's paste) → idle
+-- idle → holding (shown; focused once held MIN_HOLD) → waiting (for Wispr's paste) → idle
+-- Wispr picks its paste target around key release, so focus must move before then.
 local state = "idle"
-local prevApp, pressedAt, settleTimer, timeoutTimer, emptyPoll
+local prevApp, pressedAt, focusTimer, settleTimer, timeoutTimer, emptyPoll
 
 local voice = hs.webview.usercontent.new("voice")
 local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
@@ -111,18 +112,17 @@ local sink = hs.webview.new({ x = 0, y = 0, w = W, h = H }, {}, voice)
 local function js(code) sink:evaluateJavaScript(code) end
 
 local function hideSink()
-  for _, t in ipairs({ settleTimer, timeoutTimer, emptyPoll }) do
+  for _, t in ipairs({ focusTimer, settleTimer, timeoutTimer, emptyPoll }) do
     if t then t:stop() end
   end
-  settleTimer, timeoutTimer, emptyPoll = nil, nil, nil
+  focusTimer, settleTimer, timeoutTimer, emptyPoll = nil, nil, nil, nil
   state = "idle"
   sink:hide()
 end
 
 local function cancel()
-  local hadFocus = state == "waiting"
   hideSink()
-  if hadFocus and prevApp then prevApp:activate() end
+  if prevApp then prevApp:activate() end
 end
 
 local function launchClaude(text)
@@ -189,15 +189,18 @@ local function press()
   sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
   js("reset()")
   sink:show()
+  focusTimer = hs.timer.doAfter(MIN_HOLD, function()
+    focusTimer = nil
+    hs.focus()
+    sink:hswindow():focus()
+    js("t.focus()")
+  end)
 end
 
 local function release()
-  if hs.timer.secondsSinceEpoch() - pressedAt < MIN_HOLD then return hideSink() end
+  if focusTimer then return hideSink() end
   state = "waiting"
   js("setState('transcribing')")
-  hs.focus()
-  sink:hswindow():focus()
-  js("t.focus()")
   timeoutTimer = hs.timer.doAfter(TIMEOUT, cancel)
   emptyPoll = hs.timer.doEvery(0.15, function()
     if wisprGotNothing() then cancel() end
@@ -219,7 +222,7 @@ voiceTaps = {
     return false
   end),
   hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function()
-    if state == "holding" then hideSink() end
+    if focusTimer then hideSink() end
     return false
   end),
 }
