@@ -1025,8 +1025,9 @@ echo "Done installing rectangle."
 echo "Configuring Hammerspoon..."
 defaults write org.hammerspoon.Hammerspoon SUEnableAutomaticChecks -bool false
 defaults write org.hammerspoon.Hammerspoon SUAutomaticallyUpdate -bool false
-# hammerspoon/init.lua (Evoke) expects Right Option and Right Command as Wispr
-# Flow push-to-talk keys. Add them in Wispr's shortcut settings; Wispr has no CLI.
+# hammerspoon/init.lua (Evoke) expects Right Option and Right Command + Right
+# Option as Wispr Flow push-to-talk keys. Add them in Wispr's shortcut settings;
+# Wispr has no CLI.
 
 echo "Installing moonlander config software..."
 brew install --quiet keymapp libusb

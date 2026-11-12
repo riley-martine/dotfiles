@@ -5,13 +5,12 @@ hs.dockIcon(false)
 -- Evoke. Hold a key, speak, release: Wispr Flow (with both keys bound as
 -- push-to-talk) pastes the transcript into a panel here.
 --   Right Option: new interactive `claude` session in iTerm.
---   Right Command: brief mode, a quick `claude -p` answered in the panel;
---                  Enter on the answer continues it in iTerm.
+--   Right Command + Right Option: brief mode, a quick `claude -p` answered in
+--                  the panel; Enter on the answer continues it in iTerm.
 -- Enter submits typed text, Escape cancels.
 
-local KEYS = {
-  [61] = { mode = "session", flag = "alt" },
-}
+-- Device-dependent bits in CGEvent flags; plain flags don't say which side.
+local RIGHT_ALT, RIGHT_CMD, LEFT_ALT, LEFT_CMD = 0x40, 0x10, 0x20, 0x08
 -- Shorter holds are modifier taps or chords, not dictation.
 local MIN_HOLD = 0.3
 local SETTLE = 1.0
@@ -121,6 +120,7 @@ local html = [[
       post('size', { h: natural + 112 });
     });
   }
+  function setName(name) { $('n').textContent = name; }
   function reset(name) {
     answered = false;
     $('n').textContent = name;
@@ -161,7 +161,7 @@ local html = [[
 -- Wispr records the focused element a moment into the hold and reactivates it to
 -- paste, so the panel takes focus as soon as the key goes down.
 local state = "idle"
-local mode, heldKey, prevApp, pressedAt, briefTask, briefSession
+local mode, prevApp, pressedAt, briefTask, briefSession
 local settleTimer, timeoutTimer, emptyPoll
 
 local voice = hs.webview.usercontent.new("voice")
@@ -329,11 +329,10 @@ local function wisprGotNothing()
   return empty
 end
 
-local function press(keycode)
+local function press(m)
   if state ~= "idle" then hideSink() end
   state = "holding"
-  heldKey = keycode
-  mode = KEYS[keycode].mode
+  mode = m
   pressedAt = hs.timer.secondsSinceEpoch()
   local front = hs.application.frontmostApplication()
   if front:bundleID() ~= hs.processInfo.bundleID then prevApp = front end
@@ -356,25 +355,28 @@ local function release()
   end)
 end
 
-local MODIFIERS = { "alt", "cmd", "ctrl", "shift", "fn" }
-local function onlyModifier(flags, want)
-  if not flags[want] then return false end
-  for _, m in ipairs(MODIFIERS) do
-    if m ~= want and flags[m] then return false end
-  end
-  return true
+-- Right Option alone → session; with Right Command → brief; anything else → nil.
+local function chordMode(e)
+  local f = e:getFlags()
+  if f.ctrl or f.shift or f.fn then return nil end
+  local raw = e:getRawEventData().CGEventData.flags
+  if raw & RIGHT_ALT == 0 or raw & (LEFT_ALT | LEFT_CMD) ~= 0 then return nil end
+  return raw & RIGHT_CMD ~= 0 and "brief" or "session"
 end
 
 voiceTaps = {
   hs.eventtap.new({ hs.eventtap.event.types.flagsChanged }, function(e)
-    local code = e:getKeyCode()
-    local key = KEYS[code]
-    if not key then return false end
-    local flags = e:getFlags()
+    local raw = e:getRawEventData().CGEventData.flags
+    local m = chordMode(e)
     if state == "holding" then
-      if code == heldKey and not flags[key.flag] then release() end
-    elseif state ~= "waiting" and onlyModifier(flags, key.flag) then
-      press(code)
+      if raw & RIGHT_ALT == 0 then
+        release()
+      elseif m == "brief" and mode ~= "brief" then
+        mode = "brief"
+        js("setName", "claude · brief")
+      end
+    elseif state ~= "waiting" and m then
+      press(m)
     end
     return false
   end),
