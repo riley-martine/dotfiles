@@ -140,7 +140,6 @@ local html = [[
     resume: '<kbd>⏎</kbd> continue in terminal · <kbd>esc</kbd> dismiss',
     dismiss: '<kbd>esc</kbd> dismiss',
   };
-  let answered = false;
   const post = (type, extra) =>
     webkit.messageHandlers.voice.postMessage(Object.assign({ type, text: t.value }, extra));
   function setState(label, look) { $('s').textContent = label; panel.dataset.look = look; }
@@ -156,7 +155,6 @@ local html = [[
     $('n').textContent = mode === 'brief' ? 'claude · brief' : 'claude';
   }
   function reset(mode) {
-    answered = false;
     setMode(mode);
     t.value = ''; t.hidden = false; q.hidden = true; a.hidden = true;
     $('f').innerHTML = FOOTERS.send;
@@ -172,19 +170,10 @@ local html = [[
     fit();
   }
   function showAnswer(text, footer) {
-    answered = true;
     a.textContent = text; a.hidden = false; a.scrollTop = 0;
     $('f').innerHTML = FOOTERS[footer];
     fit();
   }
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      if (answered) post('resume');
-    }
-    if (e.key === 'Escape') post('cancel');
-  });
-  window.addEventListener('blur', () => post('blur'));
 </script>
 ]]
 
@@ -269,8 +258,6 @@ local function launchSession(text)
 end
 
 local function finishBrief(text, footer)
-  hs.focus()
-  sink:hswindow():focus()
   state = "answered"
   js("setState", footer == "resume" and "answered" or "failed", "done")
   js("showAnswer", text, footer)
@@ -334,11 +321,7 @@ local function submit(text)
   stop(timeoutTimer, emptyPoll)
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return cancel() end
-  if mode == "brief" then
-    hs.focus()
-    sink:hswindow():focus()
-    return startBrief(text)
-  end
+  if mode == "brief" then return startBrief(text) end
   hideSink()
   launchSession(text)
 end
@@ -351,23 +334,7 @@ local function takePaste()
 end
 
 voice:setCallback(function(msg)
-  local body = msg.body
-  if body.type == "size" then return resize(body.h) end
-  if state == "idle" then return end
-  if body.type == "cancel" then return cancel() end
-  -- Clicking away from an answer dismisses it. While thinking, focus can be taken
-  -- by prompts like Little Snitch's, so blur is ignored then.
-  if body.type == "blur" then
-    if state == "answered" then hideSink() end
-    return
-  end
-  if body.type == "resume" then
-    if state == "answered" and briefSession then
-      hideSink()
-      openInTerm("exec claude --resume " .. briefSession)
-    end
-    return
-  end
+  if msg.body.type == "size" then resize(msg.body.h) end
 end)
 
 -- Wispr writes each dictation's History row with no words first and fills them in
@@ -480,6 +447,30 @@ voiceTaps = {
     if state == "waiting" and e:getKeyCode() == hs.keycodes.map.v and e:getFlags().cmd then
       hs.timer.doAfter(0, takePaste)
       return true
+    end
+    -- The brief panel never takes focus: hswindow() is nil on a full-screen Space,
+    -- so its keys are read here. Any other key while answered dismisses it.
+    if state == "thinking" or state == "answered" then
+      local key = e:getKeyCode()
+      if key == hs.keycodes.map.escape then
+        cancel()
+        return true
+      end
+      if state == "answered" then
+        if key == hs.keycodes.map["return"] and briefSession then
+          hideSink()
+          openInTerm("exec claude --resume " .. briefSession)
+          return true
+        end
+        cancel()
+      end
+    end
+    return false
+  end),
+  hs.eventtap.new({ hs.eventtap.event.types.leftMouseDown, hs.eventtap.event.types.rightMouseDown }, function(e)
+    if state == "answered" then
+      local p = e:location()
+      if not hs.geometry.point(p.x, p.y):inside(sink:frame()) then hideSink() end
     end
     return false
   end),
