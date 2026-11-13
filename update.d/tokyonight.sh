@@ -19,6 +19,7 @@ for v in day night; do
   fetch fzf/tokyonight_$v.sh "$tmp/fzf_$v.sh"
   fetch delta/tokyonight_$v.gitconfig "$tmp/delta_$v.gitconfig"
   fetch fish/tokyonight_$v.fish "$tmp/fish_$v.fish"
+  fetch lua/tokyonight_$v.lua "$tmp/lua_$v.lua"
 
   # Upstream ships `export FZF_DEFAULT_OPTS="$FZF_DEFAULT_OPTS \ ... "`; FZF_DEFAULT_OPTS_FILE wants bare options.
   sed -e 1d -e '$d' -e 's/ *\\$//' "$tmp/fzf_$v.sh" > ~/.config/fzf/tokyonight_$v
@@ -36,5 +37,16 @@ dump_fish_theme() { fish --no-config -c 'source $argv[1]; fish_config theme dump
   echo '[dark]'
   dump_fish_theme "$tmp/fish_night.fish"
 } > ~/.config/fish/themes/tokyonight.theme
+
+# Top-level palette entries are the two-space-indented `name = "#rrggbb"` lines.
+lua_palette() { sed -nE 's/^  ([a-z0-9_]+) = "(#[0-9a-fA-F]{6})",?$/\1 \2/p' "$1" | sort; }
+ff_profile=$(sed -n 's|^Default=\(Profiles/.*\)|\1|p' "$HOME/Library/Application Support/Firefox/profiles.ini" | head -1)
+mkdir -p "$HOME/Library/Application Support/Firefox/$ff_profile/chrome"
+{
+  echo ':root {'
+  join <(lua_palette "$tmp/lua_day.lua") <(lua_palette "$tmp/lua_night.lua") |
+    awk '{ gsub("_", "-", $1); printf "  --tn-%s: light-dark(%s, %s);\n", $1, $2, $3 }'
+  echo '}'
+} > "$HOME/Library/Application Support/Firefox/$ff_profile/chrome/tokyonight.css"
 
 bat cache --build

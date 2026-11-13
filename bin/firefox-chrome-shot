@@ -1,0 +1,165 @@
+#!/usr/bin/env python3 -I
+"""Screenshot Firefox's browser chrome in light and dark mode and print computed colors.
+
+Runs a headless Firefox on a scratch profile that symlinks the real profile's chrome/
+directory, so userChrome.css edits show up without restarting the real browser.
+
+usage: firefox-chrome-shot [light|dark] [-o OUTDIR]
+"""
+
+import argparse, base64, json, os, re, shutil, socket, subprocess, tempfile, time
+
+FIREFOX_DIR = os.path.expanduser("~/Library/Application Support/Firefox")
+FF = "/Applications/Firefox.app/Contents/MacOS/firefox"
+PORT = 2839
+COPY_PREFS = re.compile(r'user_pref\("(browser\.uiCustomization\.state|sidebar\.[^"]+|browser\.toolbars\.[^"]+)"')
+
+PROBES = [
+    ["nav-bar fg", "#nav-bar", "color"],
+    ["urlbar fg", "#urlbar-input", "color"],
+    ["selected tab bg", ".tabbrowser-tab[selected] .tab-background", "backgroundColor"],
+    ["selected tab fg", ".tabbrowser-tab[selected] .tab-label", "color"],
+    ["other tab fg", ".tabbrowser-tab:not([selected]) .tab-label", "color"],
+    ["urlbarview row selected", ".urlbarView-row[selected]", "backgroundColor"],
+]
+
+SAMPLE = """
+const out = {};
+for (const [name, sel, prop] of arguments[0]) {
+  const el = document.querySelector(sel);
+  if (el) out[name] = getComputedStyle(el)[prop];
+}
+return out;
+"""
+
+# Popup panels are separate widgets and never appear in the window screenshot.
+PANEL = """
+return (async () => {
+  await PanelUI.show();
+  const box = document.getElementById("appMenu-popup").shadowRoot.querySelector("[part~=content]");
+  const cs = getComputedStyle(box);
+  const out = {"appmenu bg": cs.backgroundColor, "appmenu border": cs.borderTopColor, "appmenu fg": cs.color};
+  PanelUI.hide();
+  return out;
+})();
+"""
+
+STATES = [
+    ("main", None),
+    ("urlbar", "gURLBar.focus(); gURLBar.search('mozilla');"),
+]
+
+
+class Marionette:
+    def __init__(self, port):
+        for _ in range(150):
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port))
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            raise SystemExit(f"Marionette did not come up on port {port}")
+        self.rfile = self.sock.makefile("rb")
+        self.id = 0
+        self.read()
+
+    def read(self):
+        n = b""
+        while (c := self.rfile.read(1)) != b":":
+            n += c
+        return json.loads(self.rfile.read(int(n)))
+
+    def __call__(self, cmd, **params):
+        self.id += 1
+        body = json.dumps([0, self.id, cmd, params]).encode()
+        self.sock.sendall(str(len(body)).encode() + b":" + body)
+        _, _, err, res = self.read()
+        if err:
+            raise RuntimeError(err)
+        return res
+
+    def js(self, script, *args):
+        return self("WebDriver:ExecuteScript", script=script, args=list(args))["value"]
+
+
+def real_profile():
+    ini = open(f"{FIREFOX_DIR}/profiles.ini").read()
+    return f"{FIREFOX_DIR}/" + re.search(r"^Default=(Profiles/.*)$", ini, re.M).group(1)
+
+
+def scratch_profile(real, dark):
+    d = tempfile.mkdtemp(prefix="firefox-chrome-shot-")
+    os.symlink(f"{real}/chrome", f"{d}/chrome")
+    shutil.copy(f"{real}/xulstore.json", d)
+    prefs = [l for l in open(f"{real}/prefs.js") if COPY_PREFS.match(l)]
+    prefs += [
+        f'user_pref("ui.systemUsesDarkTheme", {int(dark)});\n',
+        'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n',
+        f'user_pref("marionette.port", {PORT});\n',
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n',
+        'user_pref("browser.aboutwelcome.enabled", false);\n',
+        'user_pref("browser.startup.homepage_override.mstone", "ignore");\n',
+        'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n',
+    ]
+    open(f"{d}/user.js", "w").writelines(prefs)
+    return d
+
+
+def run(dark, outdir):
+    mode = "dark" if dark else "light"
+    prof = scratch_profile(real_profile(), dark)
+    env = dict(
+        os.environ,
+        MOZ_HEADLESS="1",
+        MOZ_HEADLESS_WIDTH="1400",
+        MOZ_HEADLESS_HEIGHT="800",
+        MOZ_REMOTE_ALLOW_SYSTEM_ACCESS="1",
+    )
+    proc = subprocess.Popen(
+        [FF, "--marionette", "-no-remote", "-profile", prof, "about:blank"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        m = Marionette(PORT)
+        m("WebDriver:NewSession", capabilities={})
+        m("Marionette:SetContext", value="chrome")
+        m.js("""
+          for (const u of ["about:logo", "about:robots", "about:mozilla"])
+            gBrowser.addTab(u, {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+          gBrowser.selectedTab = gBrowser.tabs[1];
+        """)
+        time.sleep(2)
+        for state, script in STATES:
+            if script:
+                m.js(script)
+                time.sleep(1)
+            png = f"{outdir}/{mode}-{state}.png"
+            with open(png, "wb") as fh:
+                fh.write(base64.b64decode(m("WebDriver:TakeScreenshot", full=False, hash=False)["value"]))
+            print(f"== {mode} {state}: {png}")
+            for k, v in m.js(SAMPLE, PROBES).items():
+                print(f"  {k:25} {v}")
+        m.js("gURLBar.view.close();")
+        for k, v in m.js(PANEL).items():
+            print(f"  {k:25} {v}")
+        m("WebDriver:DeleteSession")
+    finally:
+        proc.terminate()
+        proc.wait()
+        shutil.rmtree(prof, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("mode", nargs="?", choices=["light", "dark"])
+    ap.add_argument("-o", "--outdir")
+    args = ap.parse_args()
+    outdir = args.outdir or tempfile.mkdtemp(prefix="firefox-chrome-shot-out-")
+    os.makedirs(outdir, exist_ok=True)
+    for dark in [args.mode == "dark"] if args.mode else [False, True]:
+        run(dark, outdir)
+
+
+if __name__ == "__main__":
+    main()

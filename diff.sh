@@ -57,6 +57,8 @@ dotfiles=(
 
     ["$HOME/Library/Application Support/ruff/pyproject.toml"]="ruff/pyproject.toml"
 
+    ["$HOME/Library/Application Support/Firefox/Profiles/ij2g5m1a.default-release/chrome/"]="firefox/chrome"
+
     ["$HOME/.hammerspoon/init.lua"]="hammerspoon/init.lua"
 
     ["$HOME/.config/mpv/mpv.conf"]="mpv/mpv.conf"
