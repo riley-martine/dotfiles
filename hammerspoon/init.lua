@@ -249,7 +249,12 @@ end
 local function openInTerm(script)
   hs.osascript.applescript(string.format([[
     tell application "iTerm"
-      create window with default profile command "%s -c \"cd %s; %s\""
+      set cmd to "%s -c \"cd %s; %s\""
+      if (count of windows) is 0 then
+        create window with default profile command cmd
+      else
+        tell current window to create tab with default profile command cmd
+      end if
       activate
     end tell
   ]], FISH, CLAUDE_CWD, script))
