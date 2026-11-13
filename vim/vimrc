@@ -986,8 +986,34 @@ else
 endif
 set t_Co=256
 set background=light
-let g:tokyonight_style = 'day'
 colorscheme tokyonight_day
+
+if empty(&t_RB)
+  let &t_RB = "\e]11;?\e\\"
+endif
+function! s:FollowTerminalBackground() abort
+  let l:rgb = matchlist(v:termrbgresp, 'rgb:\(\x\x\)\x*/\(\x\x\)\x*/\(\x\x\)')
+  if empty(l:rgb)
+    return
+  endif
+  let l:luma = 299 * str2nr(l:rgb[1], 16) + 587 * str2nr(l:rgb[2], 16) + 114 * str2nr(l:rgb[3], 16)
+  let l:variant = l:luma < 128000 ? 'night' : 'day'
+  if g:colors_name ==# 'tokyonight_' .. l:variant
+    return
+  endif
+  let &background = l:variant ==# 'night' ? 'dark' : 'light'
+  execute 'colorscheme tokyonight_' .. l:variant
+  if exists(':AirlineTheme')
+    execute 'AirlineTheme tokyonight_' .. l:variant
+  else
+    let g:airline_theme = 'tokyonight_' .. l:variant
+  endif
+endfunction
+augroup follow_terminal_background
+  autocmd!
+  autocmd TermResponseAll background call s:FollowTerminalBackground()
+  autocmd FocusGained * call echoraw(&t_RB)
+augroup END
 
 " Undercurl
 let &t_Cs = "\e[4:3m"

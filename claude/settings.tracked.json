@@ -66,7 +66,7 @@
     "rust-analyzer-lsp@claude-plugins-official": true
   },
   "skipDangerousModePermissionPrompt": true,
-  "theme": "light-daltonized",
+  "theme": "auto",
   "extraKnownMarketplaces": {
     "brooks-lint-marketplace": {
       "source": {

@@ -11,8 +11,6 @@
 	excludesfile = ~/.config/git/gitignore
 	autocrlf = input
 	editor = vim
-	; https://github.com/dandavison/delta/issues/447
-	; pager = delta --features "$(defaults read -globalDomain AppleInterfaceStyle > /dev/null 2>&1 && echo dark-mode || echo light-mode)"
 	pager = delta
 	hooksPath = ~/.config/git/hooks
 [interactive]
@@ -137,16 +135,13 @@
 	colorMoved = default
 [delta]
 	navigate = true  # use n and N to move between diff sections
-	light = true
 	hyperlinks = true
 	hyperlinks-file-link-format = "file://{path}#{line}"
 	line-numbers = true
 	side-by-side = true
 	wrap-max-lines = 100
-[delta "dark-mode"]
-	light = false
 [include]
-	path = ~/.config/git/tokyonight_day.gitconfig
+	path = ~/.config/git/tokyonight.gitconfig
 [status]
 	showUntrackedFiles = all
 [url "git@github.com:"]

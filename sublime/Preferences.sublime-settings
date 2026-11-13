@@ -1,0 +1,13 @@
+// Settings in here override those in "Default/Preferences.sublime-settings",
+// and are overridden in turn by syntax-specific settings.
+{
+	"color_scheme": "auto",
+	"light_color_scheme": "Packages/Tokyonight/tokyonight_day.tmTheme",
+	"dark_color_scheme": "Packages/Tokyonight/tokyonight_night.tmTheme",
+	"ignored_packages":
+	[
+		"Package Control",
+		"Vintage",
+	],
+	"index_files": false,
+}

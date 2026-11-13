@@ -322,8 +322,17 @@ abbr -a hm 'history merge'
 
 # Appearance
 set fish_greeting
-source ~/.config/fish/themes/tokyonight_day.fish
-set -x BAT_THEME 'tokyonight_day'
+if status is-interactive
+    fish_config theme choose tokyonight
+end
+function __tokyonight_env --on-variable fish_terminal_color_theme
+    set -l variant day
+    test "$fish_terminal_color_theme" = dark; and set variant night
+    set -gx BAT_THEME tokyonight_$variant
+    set -gx DELTA_FEATURES +tokyonight-$variant
+    set -gx EZA_CONFIG_DIR ~/.config/eza/tokyonight_$variant
+    set -gx FZF_DEFAULT_OPTS_FILE ~/.config/fzf/tokyonight_$variant
+end
 set -x --path --append TERMINFO_DIRS $HOME/.local/share/terminfo
 set --append fish_complete_path $HOME/.nix-profile/share/fish/vendor_completions.d
 

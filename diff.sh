@@ -30,16 +30,21 @@ dotfiles=(
 
     ["$HOME/.gitconfig"]="git/.gitconfig"
     ["$HOME/.config/git/gitignore"]="git/config/gitignore"
-    ["$HOME/.config/git/tokyonight_day.gitconfig"]="git/config/tokyonight_day.gitconfig"
+    ["$HOME/.config/git/tokyonight.gitconfig"]="git/config/tokyonight.gitconfig"
     ["$HOME/.config/git/gitmessage"]="git/config/gitmessage"
     ["$HOME/.config/pre-commit/config-personal.yaml"]="git/pre-commit-config.yaml"
     ["$HOME/.config/pre-commit/config-work.yaml"]="git/pre-commit-config-work.yaml"
     ["$HOME/.config/git/hooks/pre-commit"]="git/global-pre-commit-hook"
 
     ["$HOME/.config/iterm2/tokyonight_day.itermcolors"]="iterm2/tokyonight_day.itermcolors"
+    ["$HOME/.config/iterm2/tokyonight_night.itermcolors"]="iterm2/tokyonight_night.itermcolors"
     ["$HOME/.config/iterm2/com.googlecode.iterm2.plist"]="iterm2/com.googlecode.iterm2.plist"
 
     ["$HOME/.config/bat/"]="bat/config/"
+    ["$HOME/.config/fzf/"]="fzf/config"
+    ["$HOME/.config/eza/"]="eza/config"
+
+    ["$HOME/Library/Application Support/Sublime Text/Packages/User/Preferences.sublime-settings"]="sublime/Preferences.sublime-settings"
 
     ["$HOME/.config/ripgreprc"]="ripgreprc"
 

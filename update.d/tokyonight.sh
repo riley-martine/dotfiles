@@ -2,11 +2,39 @@
 
 set -euo pipefail
 
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/iterm/tokyonight_day.itermcolors' --output-document ~/.config/iterm2/tokyonight_day.itermcolors
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/fzf/tokyonight_day.sh' --output-document ~/.config/fish/conf.d/51_fzf_theme.fish
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/tmux/tokyonight_day.tmux' --output-document  ~/.config/tmux/tokyonight_day.tmux
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/delta/tokyonight_day.gitconfig' --output-document ~/.config/git/tokyonight_day.gitconfig
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/fish/tokyonight_day.fish' --output-document  ~/.config/fish/themes/tokyonight_day.fish
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/eza/tokyonight_day.yml' --output-document "$HOME/Library/Application Support/eza/theme.yml"
-wget 'https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras/sublime/tokyonight_day.tmTheme' --output-document ~/.config/bat/themes/tokyonight_day.tmTheme
+base='https://raw.githubusercontent.com/folke/tokyonight.nvim/main/extras'
+fetch() { curl --fail --silent --show-error --location "$base/$1" --output "$2"; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p ~/.config/fzf
+for v in day night; do
+  mkdir -p ~/.config/eza/tokyonight_$v
+  fetch iterm/tokyonight_$v.itermcolors ~/.config/iterm2/tokyonight_$v.itermcolors
+  fetch tmux/tokyonight_$v.tmux ~/.config/tmux/tokyonight_$v.tmux
+  fetch eza/tokyonight_$v.yml ~/.config/eza/tokyonight_$v/theme.yml
+  fetch sublime/tokyonight_$v.tmTheme ~/.config/bat/themes/tokyonight_$v.tmTheme
+  fetch sublime/tokyonight_$v.tmTheme "$HOME/Library/Application Support/Sublime Text/Packages/Tokyonight/tokyonight_$v.tmTheme"
+  fetch fzf/tokyonight_$v.sh "$tmp/fzf_$v.sh"
+  fetch delta/tokyonight_$v.gitconfig "$tmp/delta_$v.gitconfig"
+  fetch fish/tokyonight_$v.fish "$tmp/fish_$v.fish"
+
+  # Upstream ships `export FZF_DEFAULT_OPTS="$FZF_DEFAULT_OPTS \ ... "`; FZF_DEFAULT_OPTS_FILE wants bare options.
+  sed -e 1d -e '$d' -e 's/ *\\$//' "$tmp/fzf_$v.sh" > ~/.config/fzf/tokyonight_$v
+done
+
+for v in day night; do
+  sed "s/^\[delta\]/[delta \"tokyonight-$v\"]/" "$tmp/delta_$v.gitconfig"
+done > ~/.config/git/tokyonight.gitconfig
+
+dump_fish_theme() { fish --no-config -c 'source $argv[1]; fish_config theme dump' "$1"; }
+{
+  echo "# name: 'Tokyo Night'"
+  echo '[light]'
+  dump_fish_theme "$tmp/fish_day.fish"
+  echo '[dark]'
+  dump_fish_theme "$tmp/fish_night.fish"
+} > ~/.config/fish/themes/tokyonight.theme
+
 bat cache --build
