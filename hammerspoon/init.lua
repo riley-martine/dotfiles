@@ -4,9 +4,12 @@ hs.dockIcon(false)
 
 -- Evoke. Hold a key, speak, release: Wispr Flow (with both bound as
 -- push-to-talk) transcribes, and the panel takes the transcript.
---   Right Option: new interactive `claude` session in iTerm.
+--   Right Option: new interactive agent session in Herdr, using the agent
+--                  picked from SESSIONS.
+--   Right Command + /: pick the agent. Like Cmd-Tab: each / moves down the
+--                  list and releasing Right Command picks; Escape keeps the old one.
 --   Right Command + Right Option: brief mode, a quick `claude -p` answered in
---                  the panel; Enter on the answer continues it in iTerm.
+--                  the panel; Enter on the answer continues it in Herdr.
 -- Double-tap instead of holding to dictate hands-free; tap Right Option to send.
 
 -- Device-dependent bits in CGEvent flags; plain flags don't say which side.
@@ -19,7 +22,9 @@ local TIMEOUT = 10
 local EMPTY_AFTER = 1.0
 local W, H = 664, 260
 local FISH = "/opt/homebrew/bin/fish"
-local CLAUDE_CWD = "~/dev"
+local CLAUDE_CWD = os.getenv("HOME") .. "/dev"
+local HERDR = "/opt/homebrew/bin/herdr-app"
+local HC = os.getenv("HOME") .. "/.local/bin/hc"
 local WISPR_DB = os.getenv("HOME") .. "/Library/Application Support/Wispr Flow/flow.sqlite"
 -- Brief mode skips user settings, CLAUDE.md, memory, hooks and MCP servers other
 -- than Kagi (45k → 7k tokens of context), so the prompt carries the few facts it
@@ -41,6 +46,12 @@ local BRIEF_ARGS = {
   "--allowedTools", "mcp__kagi__kagi_search_fetch", "mcp__kagi__kagi_extract",
   "WebSearch", "WebFetch", "Bash(mpvctl *)",
 }
+-- Argv from Herdr's new-agent menu (~/.config/herdr-app/shared.json).
+local SESSIONS = {
+  { name = "claude · opus 5.5", argv = { "herdr-claude", "--model", "system.ai.claude-opus-5-5[1m]" } },
+  { name = "agy · gemini 4 neon", argv = { "agy", "--model", "gemini-4-neon" } },
+}
+local session = 1
 local CLAUDE_JSON = os.getenv("HOME") .. "/.claude.json"
 local TOOL_VERBS = {
   mcp__kagi__kagi_search_fetch = "searching", WebSearch = "searching",
@@ -139,6 +150,7 @@ local html = [[
     latched: '<kbd>⌥</kbd> send · <kbd>esc</kbd> cancel',
     resume: '<kbd>⏎</kbd> continue in terminal · <kbd>esc</kbd> dismiss',
     dismiss: '<kbd>esc</kbd> dismiss',
+    pick: 'release <kbd>⌘</kbd> to pick · <kbd>esc</kbd> cancel',
   };
   const post = (type, extra) =>
     webkit.messageHandlers.voice.postMessage(Object.assign({ type, text: t.value }, extra));
@@ -150,12 +162,12 @@ local html = [[
       post('size', { h: natural + 112 });
     });
   }
-  function setMode(mode) {
+  function setMode(mode, name) {
     panel.dataset.mode = mode;
-    $('n').textContent = mode === 'brief' ? 'claude · brief' : 'claude';
+    $('n').textContent = mode === 'brief' ? 'claude · brief' : name;
   }
-  function reset(mode) {
-    setMode(mode);
+  function reset(mode, name) {
+    setMode(mode, name);
     t.value = ''; t.hidden = false; q.hidden = true; a.hidden = true;
     $('f').innerHTML = FOOTERS.send;
     setState('listening', 'listening');
@@ -169,6 +181,15 @@ local html = [[
     $('f').innerHTML = FOOTERS.cancel;
     fit();
   }
+  function showPicker(names, i) {
+    setMode('pick', 'agent');
+    t.hidden = true; q.hidden = true;
+    a.textContent = names.map((n, j) => (j === i ? '› ' : '   ') + n).join('\n');
+    a.hidden = false;
+    setState('pick', 'still');
+    setFooter('pick');
+    fit();
+  }
   function showAnswer(text, footer) {
     a.textContent = text; a.hidden = false; a.scrollTop = 0;
     $('f').innerHTML = FOOTERS[footer];
@@ -179,13 +200,13 @@ local html = [[
 
 -- idle → holding (shown, not focused) → waiting (for Wispr's paste)
 --   or holding → tapped → latched (second press) → waiting (next press)
---   session: → idle, iTerm opened
+--   session: → idle, Herdr tab opened
 --   brief:   → thinking → answered → idle
 -- Wispr pastes by reactivating whichever app was focused when dictation began and
 -- sending Cmd+V, with the transcript on the clipboard. While waiting, that Cmd+V
 -- is swallowed and the clipboard read instead, so the target app never matters.
 local state = "idle"
-local mode, prevApp, pressedAt, pasteCount, briefTask, briefSession
+local mode, prevApp, pressedAt, pasteCount, briefTask, briefSession, picked
 local timeoutTimer, emptyPoll
 
 
@@ -233,28 +254,32 @@ local function resize(h)
   sink:frame({ x = f.x, y = f.y, w = W, h = math.max(H, math.min(h, screen.h * 0.7)) })
 end
 
--- fish -c is a non-login shell, so config.fish doesn't start tmux.
--- The script must not contain double quotes or backslashes.
-local function openInTerm(script)
-  hs.osascript.applescript(string.format([[
-    tell application "iTerm"
-      set cmd to "%s -c \"cd %s; %s\""
-      if (count of windows) is 0 then
-        create window with default profile command cmd
-      else
-        tell current window to create tab with default profile command cmd
-      end if
-      activate
-    end tell
-  ]], FISH, CLAUDE_CWD, script))
+local function readJSON(cmd)
+  local ok, v = pcall(hs.json.decode, hs.execute(cmd) or "")
+  return ok and v or nil
 end
 
-local function launchSession(text)
-  local path = os.tmpname()
-  local f = io.open(path, "w")
-  f:write(text)
-  f:close()
-  openInTerm(string.format("set p (string collect < %s); command rm %s; exec claude $p", path, path))
+-- A space is where its first terminal is now, else the folder it was made in;
+-- Herdr's worktree mod places spaces the same way.
+local function spaceAt(dir)
+  local spaces, terms = readJSON(HERDR .. " ls"), readJSON(HC .. " ls")
+  if not (spaces and terms) then return nil end
+  local cwd = {}
+  for _, t in ipairs(terms.terminals) do cwd[t.address] = t.cwd end
+  for _, s in ipairs(spaces.spaces) do
+    local first = s.tabs[1] and s.tabs[1].terminals[1]
+    if (first and cwd[first.terminal] or s.folder) == dir then return s.id end
+  end
+end
+
+local function openInHerdr(argv, text)
+  local args = { folder = CLAUDE_CWD, argv = argv, task = text }
+  args.space = spaceAt(CLAUDE_CWD)
+  if not args.space then args.name = "inbox" end
+  hs.task.new(HERDR, function(code, _, err)
+    if code ~= 0 then hs.alert.show("Herdr: " .. err) end
+  end, { "do", args.space and "tab.new" or "space.new", hs.json.encode(args) }):start()
+  hs.application.launchOrFocus("Herdr")
 end
 
 local function finishBrief(text, footer)
@@ -323,7 +348,7 @@ local function submit(text)
   if text == "" then return cancel() end
   if mode == "brief" then return startBrief(text) end
   hideSink()
-  launchSession(text)
+  openInHerdr(SESSIONS[session].argv, text)
 end
 
 local function takePaste()
@@ -353,6 +378,11 @@ local function wisprRowEmpty()
   return empty
 end
 
+local function position()
+  local screen = hs.screen.mainScreen():frame()
+  sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
+end
+
 local function press(m)
   if state ~= "idle" then hideSink() end
   state = "holding"
@@ -361,10 +391,22 @@ local function press(m)
   pasteCount = hs.pasteboard.changeCount()
   local front = hs.application.frontmostApplication()
   if front:bundleID() ~= hs.processInfo.bundleID then prevApp = front end
-  local screen = hs.screen.mainScreen():frame()
-  sink:frame({ x = screen.x + (screen.w - W) / 2, y = screen.y + screen.h * 0.18 - 56, w = W, h = H })
-  js("reset", mode)
+  position()
+  js("reset", mode, SESSIONS[session].name)
   sink:show()
+end
+
+local function pickNext()
+  if state ~= "picking" then
+    state = "picking"
+    picked = session
+    position()
+    sink:show()
+  end
+  picked = picked % #SESSIONS + 1
+  local names = {}
+  for i, s in ipairs(SESSIONS) do names[i] = s.name end
+  js("showPicker", names, picked - 1)
 end
 
 local function await()
@@ -417,7 +459,12 @@ voiceTaps = {
   hs.eventtap.new({ hs.eventtap.event.types.flagsChanged }, function(e)
     local raw = e:getRawEventData().CGEventData.flags
     local m = chordMode(e)
-    if state == "holding" then
+    if state == "picking" then
+      if raw & RIGHT_CMD == 0 then
+        session = picked
+        hideSink()
+      end
+    elseif state == "holding" then
       if raw & RIGHT_ALT == 0 then
         release()
       elseif m == "brief" and mode ~= "brief" then
@@ -434,6 +481,17 @@ voiceTaps = {
     return false
   end),
   hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(e)
+    local raw = e:getRawEventData().CGEventData.flags
+    if e:getKeyCode() == hs.keycodes.map["/"] and raw & RIGHT_CMD ~= 0
+        and raw & (RIGHT_ALT | LEFT_ALT | LEFT_CMD) == 0
+        and (state == "idle" or state == "picking") then
+      pickNext()
+      return true
+    end
+    if state == "picking" and e:getKeyCode() == hs.keycodes.map.escape then
+      hideSink()
+      return true
+    end
     -- Any other key during a hold means a chord, not dictation; Wispr cancels too.
     if state == "holding" then
       hideSink()
@@ -459,7 +517,7 @@ voiceTaps = {
       if state == "answered" then
         if key == hs.keycodes.map["return"] and briefSession then
           hideSink()
-          openInTerm("exec claude --resume " .. briefSession)
+          openInHerdr({ "herdr-claude", "--resume", briefSession })
           return true
         end
         cancel()
