@@ -61,7 +61,7 @@ dotfiles=(
 
     ["$HOME/.hammerspoon/init.lua"]="hammerspoon/init.lua"
 
-    ["$HOME/.config/mpv/mpv.conf"]="mpv/mpv.conf"
+    ["$HOME/.config/mpv/"]="mpv"
 
     ["$HOME/Documents/Tokyonight Day.terminal"]="terminal.app/Tokyonight Day.terminal"
 
