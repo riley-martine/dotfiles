@@ -1025,9 +1025,28 @@ echo "Done installing rectangle."
 echo "Configuring Hammerspoon..."
 defaults write org.hammerspoon.Hammerspoon SUEnableAutomaticChecks -bool false
 defaults write org.hammerspoon.Hammerspoon SUAutomaticallyUpdate -bool false
-# hammerspoon/init.lua (Evoke) expects Right Option and Right Command + Right
-# Option as Wispr Flow push-to-talk keys. Add them in Wispr's shortcut settings;
-# Wispr has no CLI.
+
+echo "Configuring Wispr Flow..."
+# hammerspoon/init.lua (Evoke) expects Right Option (61) and Right Command +
+# Right Option (54+61) as push-to-talk keys. Wispr keeps shortcuts in this JSON
+# file, not in defaults, and overwrites it from memory on exit.
+wisprConfig="$HOME/Library/Application Support/Wispr Flow/config.json"
+if ! jq -e '.prefs.user.shortcuts' "$wisprConfig" > /dev/null 2>&1; then
+    open '/Applications/Wispr Flow.app'
+    echo "Sign in to Wispr Flow and finish its onboarding, then press enter to continue."
+    read -r
+fi
+if ! jq -e '.prefs.user.shortcuts | .["61"] == "ptt" and .["54+61"] == "ptt"' "$wisprConfig" > /dev/null; then
+    pkill -x 'Wispr Flow' || true
+    while pgrep -x 'Wispr Flow' > /dev/null; do sleep 1; done
+    wisprTmp="$(mktemp)"
+    jq '[{shortcut: [61], value: "ptt"}, {shortcut: [54, 61], value: "ptt"}] as $evoke
+        | .prefs.user.shortcuts += {"61": "ptt", "54+61": "ptt"}
+        | .prefs.cache.splitKeybinds |= . + ($evoke - (. // []))' "$wisprConfig" > "$wisprTmp"
+    cp "$wisprTmp" "$wisprConfig"
+    rm "$wisprTmp"
+    open '/Applications/Wispr Flow.app'
+fi
 
 echo "Installing moonlander config software..."
 brew install --quiet keymapp libusb
