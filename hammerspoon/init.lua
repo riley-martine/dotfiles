@@ -4,9 +4,9 @@ hs.dockIcon(false)
 
 -- Evoke. Hold a key, speak, release: Wispr Flow (with both bound as
 -- push-to-talk) transcribes, and the panel takes the transcript.
---   Right Option: new interactive `claude` session in iTerm.
+--   Right Option: new interactive `claude` session in Herdr.
 --   Right Command + Right Option: brief mode, a quick `claude -p` answered in
---                  the panel; Enter on the answer continues it in iTerm.
+--                  the panel; Enter on the answer continues it in Herdr.
 -- Double-tap instead of holding to dictate hands-free; tap Right Option to send.
 
 -- Device-dependent bits in CGEvent flags; plain flags don't say which side.
@@ -19,7 +19,9 @@ local TIMEOUT = 10
 local EMPTY_AFTER = 1.0
 local W, H = 664, 260
 local FISH = "/opt/homebrew/bin/fish"
-local CLAUDE_CWD = "~/dev"
+local CLAUDE_CWD = os.getenv("HOME") .. "/dev"
+local HERDR = "/opt/homebrew/bin/herdr-app"
+local HC = os.getenv("HOME") .. "/.local/bin/hc"
 local WISPR_DB = os.getenv("HOME") .. "/Library/Application Support/Wispr Flow/flow.sqlite"
 -- Brief mode skips user settings, CLAUDE.md, memory, hooks and MCP servers other
 -- than Kagi (45k → 7k tokens of context), so the prompt carries the few facts it
@@ -179,7 +181,7 @@ local html = [[
 
 -- idle → holding (shown, not focused) → waiting (for Wispr's paste)
 --   or holding → tapped → latched (second press) → waiting (next press)
---   session: → idle, iTerm opened
+--   session: → idle, Herdr tab opened
 --   brief:   → thinking → answered → idle
 -- Wispr pastes by reactivating whichever app was focused when dictation began and
 -- sending Cmd+V, with the transcript on the clipboard. While waiting, that Cmd+V
@@ -233,28 +235,32 @@ local function resize(h)
   sink:frame({ x = f.x, y = f.y, w = W, h = math.max(H, math.min(h, screen.h * 0.7)) })
 end
 
--- fish -c is a non-login shell, so config.fish doesn't start tmux.
--- The script must not contain double quotes or backslashes.
-local function openInTerm(script)
-  hs.osascript.applescript(string.format([[
-    tell application "iTerm"
-      set cmd to "%s -c \"cd %s; %s\""
-      if (count of windows) is 0 then
-        create window with default profile command cmd
-      else
-        tell current window to create tab with default profile command cmd
-      end if
-      activate
-    end tell
-  ]], FISH, CLAUDE_CWD, script))
+local function readJSON(cmd)
+  local ok, v = pcall(hs.json.decode, hs.execute(cmd) or "")
+  return ok and v or nil
 end
 
-local function launchSession(text)
-  local path = os.tmpname()
-  local f = io.open(path, "w")
-  f:write(text)
-  f:close()
-  openInTerm(string.format("set p (string collect < %s); command rm %s; exec claude $p", path, path))
+-- A space is where its first terminal is now, else the folder it was made in;
+-- Herdr's worktree mod places spaces the same way.
+local function spaceAt(dir)
+  local spaces, terms = readJSON(HERDR .. " ls"), readJSON(HC .. " ls")
+  if not (spaces and terms) then return nil end
+  local cwd = {}
+  for _, t in ipairs(terms.terminals) do cwd[t.address] = t.cwd end
+  for _, s in ipairs(spaces.spaces) do
+    local first = s.tabs[1] and s.tabs[1].terminals[1]
+    if (first and cwd[first.terminal] or s.folder) == dir then return s.id end
+  end
+end
+
+local function openInHerdr(argv, text)
+  local args = { folder = CLAUDE_CWD, argv = argv, task = text }
+  args.space = spaceAt(CLAUDE_CWD)
+  if not args.space then args.name = "inbox" end
+  hs.task.new(HERDR, function(code, _, err)
+    if code ~= 0 then hs.alert.show("Herdr: " .. err) end
+  end, { "do", args.space and "tab.new" or "space.new", hs.json.encode(args) }):start()
+  hs.application.launchOrFocus("Herdr")
 end
 
 local function finishBrief(text, footer)
@@ -323,7 +329,7 @@ local function submit(text)
   if text == "" then return cancel() end
   if mode == "brief" then return startBrief(text) end
   hideSink()
-  launchSession(text)
+  openInHerdr({ "herdr-claude" }, text)
 end
 
 local function takePaste()
@@ -459,7 +465,7 @@ voiceTaps = {
       if state == "answered" then
         if key == hs.keycodes.map["return"] and briefSession then
           hideSink()
-          openInTerm("exec claude --resume " .. briefSession)
+          openInHerdr({ "herdr-claude", "--resume", briefSession })
           return true
         end
         cancel()
